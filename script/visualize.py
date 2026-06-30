@@ -87,9 +87,11 @@ def plot_scalar(mesh, field_name: str, opacity_map: bool = False):
         loc = get_field_location(mesh, field_name)
         if loc == "cell":
             target = target.cell_data_to_point_data()
-        thresh = target.threshold(value=1e-6, scalars=field_name)
+        vmin, vmax = float(target[field_name].min()), float(target[field_name].max())
+        thresh_val = vmin + 0.01 * (vmax - vmin) if vmax > vmin else vmin
+        thresh = target.threshold(value=thresh_val, scalars=field_name)
         if thresh.n_points > 0:
-            plotter.add_mesh(thresh, scalars=field_name, cmap="inferno", opacity=0.6)
+            plotter.add_mesh(thresh, scalars=field_name, cmap="inferno", opacity=1.0)
         else:
             plotter.add_mesh(target.outline(), color="white")
             plotter.add_text("No data above threshold", position="upper_left")
@@ -131,45 +133,92 @@ def plot_velocity(mesh, field_name: str = "velocity"):
     plotter.show()
 
 
-def animate_scalar(files: list[Path], field_name: str, opacity_map: bool = False):
+def make_velocity_glyphs(target, field_name, mag_clim, factor=0.5):
+    vel = target[field_name]
+    mag = np.linalg.norm(vel, axis=1)
+    target["velocity_magnitude"] = mag
+    thresh = mag_clim[0] + 0.01 * (mag_clim[1] - mag_clim[0]) if mag_clim[1] > mag_clim[0] else 0
+    mask = mag > thresh
+    if not mask.any():
+        return None
+    arrows = pv.PolyData(target.points[mask])
+    arrows["vectors"] = vel[mask]
+    arrows["magnitude"] = mag[mask]
+    return arrows.glyph(orient="vectors", scale="magnitude", factor=factor)
+
+
+def animate(files: list[Path], field_name: str, is_vector: bool, opacity_map: bool = False):
     plotter = pv.Plotter(off_screen=False)
-    first = load_mesh(files[0])
-    target = first
-    if isinstance(first, pv.MultiBlock):
-        for block in first:
-            if block is not None:
-                target = block
-                break
 
-    plotter.add_mesh(target.outline(), color="white")
-    plotter.add_text("Timestep: 0", name="timestep_label", position="upper_right")
-
-    if opacity_map:
-        plotter.add_volume(target, scalars=field_name, cmap="inferno", opacity="sigmoid", name="field")
-    else:
-        loc = get_field_location(first, field_name)
-        if loc == "cell":
-            target = target.cell_data_to_point_data()
-        plotter.add_mesh(target, scalars=field_name, cmap="inferno", opacity=0.6, name="field")
-
-    plotter.add_scalar_bar(field_name)
-    plotter.show(interactive_update=True, auto_close=False)
-
-    for i, f in enumerate(files[1:], 1):
-        mesh = load_mesh(f)
-        target = mesh
+    def extract_target(mesh):
+        t = mesh
         if isinstance(mesh, pv.MultiBlock):
             for block in mesh:
                 if block is not None:
-                    target = block
+                    t = block
                     break
         loc = get_field_location(mesh, field_name)
         if loc == "cell":
-            target = target.cell_data_to_point_data()
+            t = t.cell_data_to_point_data()
+        return t
 
-        plotter.update_scalars(target[field_name], mesh=plotter.mesh, render=False)
-        plotter.actors["timestep_label"].SetText(3, f"Timestep: {i}")
-        plotter.render()
+    meshes = [extract_target(load_mesh(f)) for f in files]
+
+    if is_vector:
+        mag_clim = [float("inf"), float("-inf")]
+        for m in meshes:
+            mag = np.linalg.norm(m[field_name], axis=1)
+            mag_clim[0] = min(mag_clim[0], float(mag.min()))
+            mag_clim[1] = max(mag_clim[1], float(mag.max()))
+
+        plotter.add_mesh(meshes[0].outline(), color="white")
+        plotter.add_text("Timestep: 0", name="timestep_label", position="upper_right")
+        glyphs = make_velocity_glyphs(meshes[0], field_name, mag_clim)
+        if glyphs is not None:
+            plotter.add_mesh(glyphs, scalars="magnitude", cmap="coolwarm", clim=mag_clim, name="field")
+        plotter.add_scalar_bar("velocity magnitude")
+
+        def set_timestep(value):
+            i = int(round(value))
+            plotter.remove_actor("field")
+            g = make_velocity_glyphs(meshes[i], field_name, mag_clim)
+            if g is not None:
+                plotter.add_mesh(g, scalars="magnitude", cmap="coolwarm", clim=mag_clim, name="field")
+            plotter.actors["timestep_label"].SetText(3, f"Timestep: {i}")
+    else:
+        clim = [float("inf"), float("-inf")]
+        for m in meshes:
+            arr = m[field_name]
+            clim[0] = min(clim[0], float(arr.min()))
+            clim[1] = max(clim[1], float(arr.max()))
+
+        thresh_val = clim[0] + 0.01 * (clim[1] - clim[0]) if clim[1] > clim[0] else clim[0]
+
+        def thresh_mesh(m):
+            t = m.threshold(value=thresh_val, scalars=field_name)
+            return t if t.n_points > 0 else m.outline()
+
+        plotter.add_mesh(meshes[0].outline(), color="white")
+        plotter.add_text("Timestep: 0", name="timestep_label", position="upper_right")
+        plotter.add_mesh(thresh_mesh(meshes[0]), scalars=field_name, cmap="inferno", opacity=1.0, clim=clim, name="field")
+        plotter.add_scalar_bar(field_name)
+
+        def set_timestep(value):
+            i = int(round(value))
+            plotter.remove_actor("field")
+            plotter.add_mesh(thresh_mesh(meshes[i]), scalars=field_name, cmap="inferno", opacity=1.0, clim=clim, name="field")
+            plotter.actors["timestep_label"].SetText(3, f"Timestep: {i}")
+
+    plotter.add_slider_widget(
+        set_timestep,
+        rng=[0, len(files) - 1],
+        value=0,
+        title="Timestep",
+        fmt="%.0f",
+        pointa=(0.25, 0.92),
+        pointb=(0.75, 0.92),
+        style="modern",
+    )
 
     plotter.show()
 
@@ -221,11 +270,7 @@ def main():
         is_vector = True
 
     if args.animate and len(files) > 1:
-        if is_vector:
-            print("Animation not supported for vector fields yet. Showing first timestep.")
-            plot_velocity(mesh, field_name)
-        else:
-            animate_scalar(files, field_name, args.opacity_map)
+        animate(files, field_name, is_vector, args.opacity_map)
     elif is_vector:
         plot_velocity(mesh, field_name)
     else:
