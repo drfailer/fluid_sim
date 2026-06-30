@@ -25,7 +25,7 @@ SimulationData :: struct {
     divergence: [dynamic]ftype,
 }
 
-init :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusion_rate: ftype) {
+init_colocated :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusion_rate: ftype) {
     simulation_data.dims = dims
     ncells := compute_cell_count(dims)
 
@@ -40,6 +40,32 @@ init :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusio
 
     simulation_data.velocity_z = make([dynamic]ftype, ncells)
     simulation_data.velocity_z_prev = make([dynamic]ftype, ncells)
+
+    simulation_data.density = make([dynamic]ftype, ncells)
+    simulation_data.density_prev = make([dynamic]ftype, ncells)
+
+    simulation_data.pressure = make([dynamic]ftype, ncells)
+    simulation_data.divergence = make([dynamic]ftype, ncells)
+}
+
+init_staggered :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusion_rate: ftype) {
+    simulation_data.dims = dims
+    ncells := compute_cell_count(dims)
+    nvx := compute_vel_x_count(dims)
+    nvy := compute_vel_y_count(dims)
+    nvz := compute_vel_z_count(dims)
+
+    simulation_data.viscosity = viscosity
+    simulation_data.diffusion_rate = diffusion_rate
+
+    simulation_data.velocity_x = make([dynamic]ftype, nvx)
+    simulation_data.velocity_x_prev = make([dynamic]ftype, nvx)
+
+    simulation_data.velocity_y = make([dynamic]ftype, nvy)
+    simulation_data.velocity_y_prev = make([dynamic]ftype, nvy)
+
+    simulation_data.velocity_z = make([dynamic]ftype, nvz)
+    simulation_data.velocity_z_prev = make([dynamic]ftype, nvz)
 
     simulation_data.density = make([dynamic]ftype, ncells)
     simulation_data.density_prev = make([dynamic]ftype, ncells)
@@ -78,7 +104,37 @@ zero_array :: proc(arr: []ftype) {
 }
 
 idx :: proc(dims: [3]i32, x, y, z: i32) -> i32 {
-    ttl_dims := dims + 2 // add the halo width which is 1
+    ttl_dims := dims + 2
     strides := [3]i32{1, ttl_dims.x, ttl_dims.x * ttl_dims.y}
     return z * strides.z + y * strides.y + x * strides.x
+}
+
+idx_vel_x :: proc(dims: [3]i32, x, y, z: i32) -> i32 {
+    ttl_dims := [3]i32{dims.x + 3, dims.y + 2, dims.z + 2}
+    strides := [3]i32{1, ttl_dims.x, ttl_dims.x * ttl_dims.y}
+    return z * strides.z + y * strides.y + x * strides.x
+}
+
+idx_vel_y :: proc(dims: [3]i32, x, y, z: i32) -> i32 {
+    ttl_dims := [3]i32{dims.x + 2, dims.y + 3, dims.z + 2}
+    strides := [3]i32{1, ttl_dims.x, ttl_dims.x * ttl_dims.y}
+    return z * strides.z + y * strides.y + x * strides.x
+}
+
+idx_vel_z :: proc(dims: [3]i32, x, y, z: i32) -> i32 {
+    ttl_dims := [3]i32{dims.x + 2, dims.y + 2, dims.z + 3}
+    strides := [3]i32{1, ttl_dims.x, ttl_dims.x * ttl_dims.y}
+    return z * strides.z + y * strides.y + x * strides.x
+}
+
+compute_vel_x_count :: proc(dims: [3]i32) -> i32 {
+    return (dims.x + 3) * (dims.y + 2) * (dims.z + 2)
+}
+
+compute_vel_y_count :: proc(dims: [3]i32) -> i32 {
+    return (dims.x + 2) * (dims.y + 3) * (dims.z + 2)
+}
+
+compute_vel_z_count :: proc(dims: [3]i32) -> i32 {
+    return (dims.x + 2) * (dims.y + 2) * (dims.z + 3)
 }

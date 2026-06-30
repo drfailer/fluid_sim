@@ -64,13 +64,16 @@ write_scalar_field :: proc(fd: ^os.File, name: string, field: []data.ftype, dims
 write_velocity_field :: proc(fd: ^os.File, sd: ^data.SimulationData, dims: [3]i32, ncells: int) {
     buf := make([]f32, ncells * 3, context.temp_allocator)
     i := 0
+    idx_vx :: data.idx_vel_x
+    idx_vy :: data.idx_vel_y
+    idx_vz :: data.idx_vel_z
     for z in 1..=dims.z {
         for y in 1..=dims.y {
             for x in 1..=dims.x {
-                xyz := idx(dims, x, y, z)
-                buf[i]     = f32(sd.velocity_x[xyz])
-                buf[i + 1] = f32(sd.velocity_y[xyz])
-                buf[i + 2] = f32(sd.velocity_z[xyz])
+                // interpolate staggered velocities to cell centers
+                buf[i]     = f32(0.5 * (sd.velocity_x[idx_vx(dims, x, y, z)] + sd.velocity_x[idx_vx(dims, x + 1, y, z)]))
+                buf[i + 1] = f32(0.5 * (sd.velocity_y[idx_vy(dims, x, y, z)] + sd.velocity_y[idx_vy(dims, x, y + 1, z)]))
+                buf[i + 2] = f32(0.5 * (sd.velocity_z[idx_vz(dims, x, y, z)] + sd.velocity_z[idx_vz(dims, x, y, z + 1)]))
                 i += 3
             }
         }

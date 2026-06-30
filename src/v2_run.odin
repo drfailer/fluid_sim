@@ -8,6 +8,7 @@ import "v2"
 V2_NUM_STEPS :: 10
 V2_DT :: data.ftype(0.1)
 V2_OUTPUT_DIR :: "output"
+V2_LID_VELOCITY :: data.ftype(10.0)
 
 v2_init :: proc(simulation_data: ^data.SimulationData) {
     dims := simulation_data.dims
@@ -28,18 +29,23 @@ v2_init :: proc(simulation_data: ^data.SimulationData) {
             }
         }
     }
+}
 
+lid_bc_vel_x :: proc(dims: [3]i32, c: []data.ftype) {
     for z in 1..=dims.z {
-        for x in 1..=dims.x {
-            simulation_data.velocity_x[data.idx(dims, x, dims.y, z)] = 10.0
+        for x in 1..=dims.x + 1 {
+            c[data.idx_vel_x(dims, x, dims.y + 1, z)] = V2_LID_VELOCITY
         }
     }
 }
 
 v2_run :: proc(simulation_data: ^data.SimulationData) {
     v2_init(simulation_data)
+    bc := v2.BoundaryConditions{
+        vel_x = lid_bc_vel_x,
+    }
     for step in 0..<V2_NUM_STEPS {
-        v2.simulation_step(simulation_data, V2_DT)
+        v2.simulation_step(simulation_data, &bc, V2_DT)
         v2.write_vtk_step(simulation_data, V2_OUTPUT_DIR, step)
         fmt.printf("step %d/%d done\n", step + 1, V2_NUM_STEPS)
     }
