@@ -2,6 +2,13 @@ package data
 
 ftype :: distinct f32
 
+GMGLevel :: struct {
+    dims: [3]i32,
+    u:    [dynamic]ftype,
+    f:    [dynamic]ftype,
+    r:    [dynamic]ftype,
+}
+
 SimulationData :: struct {
     dims: [3]i32,
     cell_size: [3]ftype,
@@ -23,6 +30,8 @@ SimulationData :: struct {
 
     pressure: [dynamic]ftype,
     divergence: [dynamic]ftype,
+
+    gmg_levels: [dynamic]GMGLevel,
 }
 
 init_colocated :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusion_rate: ftype) {
@@ -72,6 +81,8 @@ init_staggered :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity
 
     simulation_data.pressure = make([dynamic]ftype, ncells)
     simulation_data.divergence = make([dynamic]ftype, ncells)
+
+    init_gmg_levels(simulation_data)
 }
 
 fini :: proc(simulation_data: ^SimulationData) {
@@ -85,6 +96,54 @@ fini :: proc(simulation_data: ^SimulationData) {
     delete(simulation_data.density_prev)
     delete(simulation_data.pressure)
     delete(simulation_data.divergence)
+    fini_gmg_levels(simulation_data)
+}
+
+compute_gmg_level_count :: proc(dims: [3]i32) -> int {
+    min_dim := min(dims.x, dims.y)
+    if dims.z > 1 {
+        min_dim = min(min_dim, dims.z)
+    }
+    levels := 1
+    d := min_dim
+    for d > 2 && d % 2 == 0 {
+        d /= 2
+        levels += 1
+    }
+    return levels
+}
+
+init_gmg_levels :: proc(simulation_data: ^SimulationData) {
+    dims := simulation_data.dims
+    num_levels := compute_gmg_level_count(dims)
+    simulation_data.gmg_levels = make([dynamic]GMGLevel, num_levels)
+
+    level_dims := dims
+    for l in 0..<num_levels {
+        simulation_data.gmg_levels[l].dims = level_dims
+        ncells := compute_cell_count(level_dims)
+
+        simulation_data.gmg_levels[l].r = make([dynamic]ftype, ncells)
+        if l > 0 {
+            simulation_data.gmg_levels[l].u = make([dynamic]ftype, ncells)
+            simulation_data.gmg_levels[l].f = make([dynamic]ftype, ncells)
+        }
+
+        level_dims.x /= 2
+        level_dims.y /= 2
+        if dims.z > 1 {
+            level_dims.z /= 2
+        }
+    }
+}
+
+fini_gmg_levels :: proc(simulation_data: ^SimulationData) {
+    for &level in simulation_data.gmg_levels {
+        delete(level.r)
+        if level.u != nil { delete(level.u) }
+        if level.f != nil { delete(level.f) }
+    }
+    delete(simulation_data.gmg_levels)
 }
 
 compute_cell_count :: proc(dims: [3]i32) -> i32 {

@@ -66,23 +66,23 @@ trilinear_interpolate_staggered :: proc(dims: [3]i32, values: []data.ftype, idx_
 // Diffusion
 // ---------------------------------------------------------------------------
 
-diffuse :: proc(dims: [3]i32, component, component_prev: []data.ftype, diff: data.ftype, dt: data.ftype) {
-    gauss_seidel_solve(dims, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20)
+diffuse :: proc(dims: [3]i32, levels: []data.GMGLevel, component, component_prev: []data.ftype, diff: data.ftype, dt: data.ftype) {
+    solve(dims, levels, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20)
 }
 
 diffuse_vel_x :: proc(dims: [3]i32, component, component_prev: []data.ftype, diff: data.ftype, dt: data.ftype) {
     loop_dims := [3]i32{dims.x + 1, dims.y, dims.z}
-    gauss_seidel_solve_vel(dims, loop_dims, idx_vx, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20, set_bnd_fn = set_bnd_vel_x)
+    solve_vel(dims, loop_dims, idx_vx, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20, set_bnd_fn = set_bnd_vel_x)
 }
 
 diffuse_vel_y :: proc(dims: [3]i32, component, component_prev: []data.ftype, diff: data.ftype, dt: data.ftype) {
     loop_dims := [3]i32{dims.x, dims.y + 1, dims.z}
-    gauss_seidel_solve_vel(dims, loop_dims, idx_vy, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20, set_bnd_fn = set_bnd_vel_y)
+    solve_vel(dims, loop_dims, idx_vy, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20, set_bnd_fn = set_bnd_vel_y)
 }
 
 diffuse_vel_z :: proc(dims: [3]i32, component, component_prev: []data.ftype, diff: data.ftype, dt: data.ftype) {
     loop_dims := [3]i32{dims.x, dims.y, dims.z + 1}
-    gauss_seidel_solve_vel(dims, loop_dims, idx_vz, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20, set_bnd_fn = set_bnd_vel_z)
+    solve_vel(dims, loop_dims, idx_vz, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20, set_bnd_fn = set_bnd_vel_z)
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +266,7 @@ sample_vel_z_at :: proc(dims: [3]i32, vel_z: []data.ftype, cx, cy, cz: data.ftyp
 // Projection (pressure solve)
 // ---------------------------------------------------------------------------
 
-project :: proc(dims: [3]i32, vel_x, vel_y, vel_z: []data.ftype, pressure, divergence: []data.ftype) {
+project :: proc(dims: [3]i32, levels: []data.GMGLevel, vel_x, vel_y, vel_z: []data.ftype, pressure, divergence: []data.ftype) {
     inv_dx := cast(data.ftype)dims.x
     inv_dy := cast(data.ftype)dims.y
     inv_dz := cast(data.ftype)dims.z
@@ -286,7 +286,7 @@ project :: proc(dims: [3]i32, vel_x, vel_y, vel_z: []data.ftype, pressure, diver
     set_bnd_scalar(dims, divergence)
     set_bnd_scalar(dims, pressure)
 
-    gauss_seidel_solve(dims, pressure, divergence, alpha_scale = 1.0, center_weight = 0, max_iter = 20)
+    solve(dims, levels, pressure, divergence, alpha_scale = 1.0, center_weight = 0, max_iter = 20)
 
     // MAC pressure gradient: face between cells x-1 and x sees p[x] - p[x-1]
     for z in 1..=dims.z {
@@ -465,18 +465,20 @@ active_bc: ^BoundaryConditions
 
 density_timestep :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
     dims := simulation_data.dims
+    levels := simulation_data.gmg_levels[:]
     density := simulation_data.density[:]
     density_prev := simulation_data.density_prev[:]
 
     add_source(density, density_prev, dt)
     data.swap(&density, &density_prev)
-    diffuse(dims, density, density_prev, simulation_data.diffusion_rate, dt)
+    diffuse(dims, levels, density, density_prev, simulation_data.diffusion_rate, dt)
     data.swap(&density, &density_prev)
     advect_scalar(dims, density, density_prev, simulation_data.velocity_x[:], simulation_data.velocity_y[:], simulation_data.velocity_z[:], dt)
 }
 
 velocity_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
     dims := simulation_data.dims
+    levels := simulation_data.gmg_levels[:]
     vel_x := simulation_data.velocity_x[:]
     vel_x_prev := simulation_data.velocity_x_prev[:]
     vel_y := simulation_data.velocity_y[:]
@@ -495,7 +497,7 @@ velocity_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
     data.swap(&vel_z, &vel_z_prev)
     diffuse_vel_z(dims, vel_z, vel_z_prev, simulation_data.viscosity, dt)
 
-    project(dims, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
+    project(dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
 
     data.swap(&vel_x, &vel_x_prev)
     data.swap(&vel_y, &vel_y_prev)
@@ -504,7 +506,7 @@ velocity_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
     advect_vel_y(dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
     advect_vel_z(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
 
-    project(dims, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
+    project(dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
 }
 
 simulation_step :: proc(simulation_data: ^data.SimulationData, bc: ^BoundaryConditions, dt: data.ftype) {
