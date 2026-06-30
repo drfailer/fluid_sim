@@ -12,11 +12,17 @@ import "core:os"
 import "data"
 
 main :: proc() {
-    dims := [3]i32{GRID_W, GRID_H, 1}
-    simulation_data: data.SimulationData
-    data.init(&simulation_data, dims, viscosity = 0, diffusion_rate = 0.0001)
-    defer data.fini(&simulation_data)
     if len(os.args) >= 2 && os.args[1] == "ui2d" {
+        dims := [3]i32{GRID_W, GRID_H, 1}
+        simulation_data: data.SimulationData
+        data.init(&simulation_data, dims, viscosity = 0, diffusion_rate = 0.0001)
+        defer data.fini(&simulation_data)
         ui2d_run(&simulation_data)
+    } else {
+        dims := [3]i32{GRID_W, GRID_H, GRID_W}
+        simulation_data: data.SimulationData
+        data.init(&simulation_data, dims, viscosity = 0, diffusion_rate = 0.0001)
+        defer data.fini(&simulation_data)
+        v2_run(&simulation_data)
     }
 }

@@ -91,7 +91,7 @@ bit differently:
 - $a_{i, j} = 1$ if cell $i$ is a neighbor of cell $j$, else $0$.
 
 
-# Simulation steps (MAC)
+# Simulation steps
 
 ## Simulation Loop
 
