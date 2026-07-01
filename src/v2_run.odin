@@ -5,10 +5,11 @@ import "core:fmt"
 import "data"
 import "v2"
 
-V2_NUM_STEPS :: 10
+V2_NUM_STEPS :: 100
 V2_DT :: data.ftype(0.1)
 V2_OUTPUT_DIR :: "output"
-V2_LID_VELOCITY :: data.ftype(10.0)
+V2_LID_VELOCITY :: data.ftype(1.0)
+V2_INITIAL_DENSITY :: data.ftype(1.0)
 
 v2_init :: proc(simulation_data: ^data.SimulationData) {
     dims := simulation_data.dims
@@ -24,7 +25,7 @@ v2_init :: proc(simulation_data: ^data.SimulationData) {
                 dy := y - cy
                 dz := z - cz
                 if dx * dx + dy * dy + dz * dz <= radius * radius {
-                    simulation_data.density[data.idx(dims, x, y, z)] = 1.0
+                    simulation_data.density[data.idx(dims, x, y, z)] = V2_INITIAL_DENSITY
                 }
             }
         }
