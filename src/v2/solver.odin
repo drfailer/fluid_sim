@@ -77,19 +77,24 @@ compute_residual :: proc(dims: [3]i32, r, u, f: []data.ftype, alpha_scale, cente
 restrict_scalar :: proc(fine_dims, coarse_dims: [3]i32, coarse, fine: []data.ftype) {
     is_2d := fine_dims.z == 1
 
-    for cz in 1..=coarse_dims.z {
+    if is_2d {
         for cy in 1..=coarse_dims.y {
             for cx in 1..=coarse_dims.x {
                 fx := 2 * cx - 1
                 fy := 2 * cy - 1
-
-                if is_2d {
-                    coarse[idx(coarse_dims, cx, cy, cz)] = 0.25 * (
-                        fine[idx(fine_dims, fx,     fy,     1)] +
-                        fine[idx(fine_dims, fx + 1, fy,     1)] +
-                        fine[idx(fine_dims, fx,     fy + 1, 1)] +
-                        fine[idx(fine_dims, fx + 1, fy + 1, 1)])
-                } else {
+                coarse[idx(coarse_dims, cx, cy, cz)] = 0.25 * (
+                    fine[idx(fine_dims, fx,     fy,     1)] +
+                    fine[idx(fine_dims, fx + 1, fy,     1)] +
+                    fine[idx(fine_dims, fx,     fy + 1, 1)] +
+                    fine[idx(fine_dims, fx + 1, fy + 1, 1)])
+            }
+        }
+    } else {
+        for cz in 1..=coarse_dims.z {
+            for cy in 1..=coarse_dims.y {
+                for cx in 1..=coarse_dims.x {
+                    fx := 2 * cx - 1
+                    fy := 2 * cy - 1
                     fz := 2 * cz - 1
                     coarse[idx(coarse_dims, cx, cy, cz)] = 0.125 * (
                         fine[idx(fine_dims, fx,     fy,     fz    )] +
@@ -110,19 +115,25 @@ restrict_scalar :: proc(fine_dims, coarse_dims: [3]i32, coarse, fine: []data.fty
 prolongate_and_correct :: proc(fine_dims, coarse_dims: [3]i32, fine, coarse: []data.ftype) {
     is_2d := fine_dims.z == 1
 
-    for cz in 1..=coarse_dims.z {
+    if is_2d {
         for cy in 1..=coarse_dims.y {
             for cx in 1..=coarse_dims.x {
                 val := coarse[idx(coarse_dims, cx, cy, cz)]
                 fx := 2 * cx - 1
                 fy := 2 * cy - 1
-
-                if is_2d {
-                    fine[idx(fine_dims, fx,     fy,     1)] += val
-                    fine[idx(fine_dims, fx + 1, fy,     1)] += val
-                    fine[idx(fine_dims, fx,     fy + 1, 1)] += val
-                    fine[idx(fine_dims, fx + 1, fy + 1, 1)] += val
-                } else {
+                fine[idx(fine_dims, fx,     fy,     1)] += val
+                fine[idx(fine_dims, fx + 1, fy,     1)] += val
+                fine[idx(fine_dims, fx,     fy + 1, 1)] += val
+                fine[idx(fine_dims, fx + 1, fy + 1, 1)] += val
+            }
+        }
+    } else {
+        for cz in 1..=coarse_dims.z {
+            for cy in 1..=coarse_dims.y {
+                for cx in 1..=coarse_dims.x {
+                    val := coarse[idx(coarse_dims, cx, cy, cz)]
+                    fx := 2 * cx - 1
+                    fy := 2 * cy - 1
                     fz := 2 * cz - 1
                     fine[idx(fine_dims, fx,     fy,     fz    )] += val
                     fine[idx(fine_dims, fx + 1, fy,     fz    )] += val
