@@ -75,23 +75,23 @@ compute_residual :: proc(info: data.FieldInfo, dx: [3]data.ftype, r, u, f: []dat
 restrict_field :: proc(fine_info, coarse_info: data.FieldInfo, coarse, fine: []data.ftype, set_bnd_fn: SetBndProc) {
     fs := fine_info.strides
     cs := coarse_info.strides
+    is_2d := fine_info.cell_dims.z == 1
 
     for cz in 1..=coarse_info.loop_dims.z {
         for cy in 1..=coarse_info.loop_dims.y {
             for cx in 1..=coarse_info.loop_dims.x {
                 fx := 2 * cx - 1
                 fy := 2 * cy - 1
-                fz := 2 * cz - 1
+                fz := is_2d ? cz : 2 * cz - 1
                 f000 := fz * fs.z + fy * fs.y + fx * fs.x
-                coarse[cz * cs.z + cy * cs.y + cx * cs.x] = 0.125 * (
-                    fine[f000] +
-                    fine[f000 + fs.x] +
-                    fine[f000 + fs.y] +
-                    fine[f000 + fs.x + fs.y] +
-                    fine[f000 + fs.z] +
-                    fine[f000 + fs.x + fs.z] +
-                    fine[f000 + fs.y + fs.z] +
-                    fine[f000 + fs.x + fs.y + fs.z])
+                xy := fine[f000] + fine[f000 + fs.x] + fine[f000 + fs.y] + fine[f000 + fs.x + fs.y]
+                if is_2d {
+                    coarse[cz * cs.z + cy * cs.y + cx * cs.x] = 0.25 * xy
+                } else {
+                    f001 := f000 + fs.z
+                    coarse[cz * cs.z + cy * cs.y + cx * cs.x] = 0.125 * (xy +
+                        fine[f001] + fine[f001 + fs.x] + fine[f001 + fs.y] + fine[f001 + fs.x + fs.y])
+                }
             }
         }
     }
@@ -101,27 +101,53 @@ restrict_field :: proc(fine_info, coarse_info: data.FieldInfo, coarse, fine: []d
 prolongate_and_correct :: proc(fine_info, coarse_info: data.FieldInfo, fine, coarse: []data.ftype, set_bnd_fn: SetBndProc) {
     fs := fine_info.strides
     cs := coarse_info.strides
+    is_2d := fine_info.cell_dims.z == 1
+    N :: data.ftype(0.75)
+    F :: data.ftype(0.25)
 
-    for cz in 1..=coarse_info.loop_dims.z {
-        for cy in 1..=coarse_info.loop_dims.y {
-            for cx in 1..=coarse_info.loop_dims.x {
-                val := coarse[cz * cs.z + cy * cs.y + cx * cs.x]
-                fx := 2 * cx - 1
-                fy := 2 * cy - 1
-                fz := 2 * cz - 1
-                f000 := fz * fs.z + fy * fs.y + fx * fs.x
-                fine[f000]                         += val
-                fine[f000 + fs.x]                  += val
-                fine[f000 + fs.y]                  += val
-                fine[f000 + fs.x + fs.y]           += val
-                fine[f000 + fs.z]                  += val
-                fine[f000 + fs.x + fs.z]           += val
-                fine[f000 + fs.y + fs.z]           += val
-                fine[f000 + fs.x + fs.y + fs.z]    += val
+    for fz in 1..=fine_info.loop_dims.z {
+        for fy in 1..=fine_info.loop_dims.y {
+            for fx in 1..=fine_info.loop_dims.x {
+                cx0, wx0 := coarse_interp_index(fx)
+                cy0, wy0 := coarse_interp_index(fy)
+                cx1 := cx0 + 1
+                cy1 := cy0 + 1
+                wx1 := N + F - wx0
+                wy1 := N + F - wy0
+
+                if is_2d {
+                    cz := fz
+                    fine[fz * fs.z + fy * fs.y + fx * fs.x] +=
+                        wx0 * wy0 * coarse[cz * cs.z + cy0 * cs.y + cx0 * cs.x] +
+                        wx1 * wy0 * coarse[cz * cs.z + cy0 * cs.y + cx1 * cs.x] +
+                        wx0 * wy1 * coarse[cz * cs.z + cy1 * cs.y + cx0 * cs.x] +
+                        wx1 * wy1 * coarse[cz * cs.z + cy1 * cs.y + cx1 * cs.x]
+                } else {
+                    cz0, wz0 := coarse_interp_index(fz)
+                    cz1 := cz0 + 1
+                    wz1 := N + F - wz0
+                    fine[fz * fs.z + fy * fs.y + fx * fs.x] +=
+                        wx0 * wy0 * wz0 * coarse[cz0 * cs.z + cy0 * cs.y + cx0 * cs.x] +
+                        wx1 * wy0 * wz0 * coarse[cz0 * cs.z + cy0 * cs.y + cx1 * cs.x] +
+                        wx0 * wy1 * wz0 * coarse[cz0 * cs.z + cy1 * cs.y + cx0 * cs.x] +
+                        wx1 * wy1 * wz0 * coarse[cz0 * cs.z + cy1 * cs.y + cx1 * cs.x] +
+                        wx0 * wy0 * wz1 * coarse[cz1 * cs.z + cy0 * cs.y + cx0 * cs.x] +
+                        wx1 * wy0 * wz1 * coarse[cz1 * cs.z + cy0 * cs.y + cx1 * cs.x] +
+                        wx0 * wy1 * wz1 * coarse[cz1 * cs.z + cy1 * cs.y + cx0 * cs.x] +
+                        wx1 * wy1 * wz1 * coarse[cz1 * cs.z + cy1 * cs.y + cx1 * cs.x]
+                }
             }
         }
     }
     set_bnd_fn(fine_info.cell_dims, fine)
+}
+
+coarse_interp_index :: proc(fi: i32) -> (ci: i32, w_near: data.ftype) {
+    if fi % 2 == 1 {
+        return (fi + 1) / 2, 0.75
+    } else {
+        return fi / 2, 0.25
+    }
 }
 
 // ---------------------------------------------------------------------------
