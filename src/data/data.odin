@@ -2,8 +2,30 @@ package data
 
 ftype :: distinct f32
 
+FieldInfo :: struct {
+    cell_dims: [3]i32,
+    loop_dims: [3]i32,
+    strides:   [3]i32,
+}
+
+make_field_info :: proc(cell_dims: [3]i32, extra: [3]i32) -> FieldInfo {
+    loop_dims := cell_dims + extra
+    ttl := loop_dims + 2
+    return FieldInfo{
+        cell_dims = cell_dims,
+        loop_dims = loop_dims,
+        strides   = {1, ttl.x, ttl.x * ttl.y},
+    }
+}
+
+compute_field_count :: proc(info: FieldInfo) -> i32 {
+    ttl := info.loop_dims + 2
+    return ttl.x * ttl.y * ttl.z
+}
+
 GMGLevel :: struct {
-    dims: [3]i32,
+    info: FieldInfo,
+    dx:   [3]ftype,
     u:    [dynamic]ftype,
     f:    [dynamic]ftype,
     r:    [dynamic]ftype,
@@ -31,7 +53,15 @@ SimulationData :: struct {
     pressure: [dynamic]ftype,
     divergence: [dynamic]ftype,
 
-    gmg_levels: [dynamic]GMGLevel,
+    field_scalar: FieldInfo,
+    field_vel_x:  FieldInfo,
+    field_vel_y:  FieldInfo,
+    field_vel_z:  FieldInfo,
+
+    gmg_levels:       [dynamic]GMGLevel,
+    gmg_levels_vel_x: [dynamic]GMGLevel,
+    gmg_levels_vel_y: [dynamic]GMGLevel,
+    gmg_levels_vel_z: [dynamic]GMGLevel,
 }
 
 init_colocated :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusion_rate: ftype) {
@@ -59,10 +89,16 @@ init_colocated :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity
 
 init_staggered :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusion_rate: ftype) {
     simulation_data.dims = dims
-    ncells := compute_cell_count(dims)
-    nvx := compute_vel_x_count(dims)
-    nvy := compute_vel_y_count(dims)
-    nvz := compute_vel_z_count(dims)
+
+    simulation_data.field_scalar = make_field_info(dims, {0, 0, 0})
+    simulation_data.field_vel_x  = make_field_info(dims, {1, 0, 0})
+    simulation_data.field_vel_y  = make_field_info(dims, {0, 1, 0})
+    simulation_data.field_vel_z  = make_field_info(dims, {0, 0, 1})
+
+    ncells := compute_field_count(simulation_data.field_scalar)
+    nvx := compute_field_count(simulation_data.field_vel_x)
+    nvy := compute_field_count(simulation_data.field_vel_y)
+    nvz := compute_field_count(simulation_data.field_vel_z)
 
     simulation_data.viscosity = viscosity
     simulation_data.diffusion_rate = diffusion_rate
@@ -82,7 +118,10 @@ init_staggered :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity
     simulation_data.pressure = make([dynamic]ftype, ncells)
     simulation_data.divergence = make([dynamic]ftype, ncells)
 
-    init_gmg_levels(simulation_data)
+    simulation_data.gmg_levels       = init_gmg_levels(dims, {0, 0, 0})
+    simulation_data.gmg_levels_vel_x = init_gmg_levels(dims, {1, 0, 0})
+    simulation_data.gmg_levels_vel_y = init_gmg_levels(dims, {0, 1, 0})
+    simulation_data.gmg_levels_vel_z = init_gmg_levels(dims, {0, 0, 1})
 }
 
 fini :: proc(simulation_data: ^SimulationData) {
@@ -96,7 +135,10 @@ fini :: proc(simulation_data: ^SimulationData) {
     delete(simulation_data.density_prev)
     delete(simulation_data.pressure)
     delete(simulation_data.divergence)
-    fini_gmg_levels(simulation_data)
+    fini_gmg_levels(&simulation_data.gmg_levels)
+    fini_gmg_levels(&simulation_data.gmg_levels_vel_x)
+    fini_gmg_levels(&simulation_data.gmg_levels_vel_y)
+    fini_gmg_levels(&simulation_data.gmg_levels_vel_z)
 }
 
 compute_gmg_level_count :: proc(dims: [3]i32) -> int {
@@ -113,37 +155,44 @@ compute_gmg_level_count :: proc(dims: [3]i32) -> int {
     return levels
 }
 
-init_gmg_levels :: proc(simulation_data: ^SimulationData) {
-    dims := simulation_data.dims
+init_gmg_levels :: proc(dims: [3]i32, extra: [3]i32) -> [dynamic]GMGLevel {
     num_levels := compute_gmg_level_count(dims)
-    simulation_data.gmg_levels = make([dynamic]GMGLevel, num_levels)
+    levels := make([dynamic]GMGLevel, num_levels)
 
-    level_dims := dims
+    level_cell_dims := dims
     for l in 0..<num_levels {
-        simulation_data.gmg_levels[l].dims = level_dims
-        ncells := compute_cell_count(level_dims)
+        info := make_field_info(level_cell_dims, extra)
+        ncells := compute_field_count(info)
 
-        simulation_data.gmg_levels[l].r = make([dynamic]ftype, ncells)
-        if l > 0 {
-            simulation_data.gmg_levels[l].u = make([dynamic]ftype, ncells)
-            simulation_data.gmg_levels[l].f = make([dynamic]ftype, ncells)
+        levels[l].info = info
+        levels[l].dx = {
+            1.0 / ftype(level_cell_dims.x),
+            1.0 / ftype(level_cell_dims.y),
+            1.0 / ftype(level_cell_dims.z),
         }
 
-        level_dims.x /= 2
-        level_dims.y /= 2
+        levels[l].r = make([dynamic]ftype, ncells)
+        if l > 0 {
+            levels[l].u = make([dynamic]ftype, ncells)
+            levels[l].f = make([dynamic]ftype, ncells)
+        }
+
+        level_cell_dims.x /= 2
+        level_cell_dims.y /= 2
         if dims.z > 1 {
-            level_dims.z /= 2
+            level_cell_dims.z /= 2
         }
     }
+    return levels
 }
 
-fini_gmg_levels :: proc(simulation_data: ^SimulationData) {
-    for &level in simulation_data.gmg_levels {
+fini_gmg_levels :: proc(levels: ^[dynamic]GMGLevel) {
+    for &level in levels {
         delete(level.r)
         if level.u != nil { delete(level.u) }
         if level.f != nil { delete(level.f) }
     }
-    delete(simulation_data.gmg_levels)
+    delete(levels^)
 }
 
 compute_cell_count :: proc(dims: [3]i32) -> i32 {
