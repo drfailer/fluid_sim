@@ -2,10 +2,14 @@ package main
 
 import "core:fmt"
 
+import "olib:stg"
+import lr "olib:stg/lock_runner"
+import prof "olib:stg/profiler"
+
 import "data"
 import "v2"
 
-V2_NUM_STEPS :: 100
+V2_NUM_STEPS :: 2
 V2_DT :: data.ftype(0.1)
 V2_OUTPUT_DIR :: "output"
 V2_LID_VELOCITY :: data.ftype(1.0)
@@ -41,13 +45,32 @@ lid_bc_vel_x :: proc(dims: [3]i32, c: []data.ftype) {
 }
 
 v2_run :: proc(simulation_data: ^data.SimulationData) {
+    // profiling
+    prof.init()
+    defer {
+        prof.print_report_to_file("prof.dot", .Dot)
+        prof.fini()
+    }
+
+    // runner
+    runner: lr.Runner
+    lr.runner_init(&runner, 3)
+    defer lr.runner_fini(&runner)
+    simulation_data.runner = &runner
+
+    prof.region_begin("init")
     v2_init(simulation_data)
     bc := v2.BoundaryConditions{
         vel_x = lid_bc_vel_x,
     }
+    v2.init_tasks(simulation_data)
+    lr.runner_start(&runner)
+    prof.region_end("init")
+    prof.region_begin("simulation")
     for step in 0..<V2_NUM_STEPS {
         v2.simulation_step(simulation_data, &bc, V2_DT)
         v2.write_vtk_step(simulation_data, V2_OUTPUT_DIR, step)
         fmt.printf("step %d/%d done\n", step + 1, V2_NUM_STEPS)
     }
+    prof.region_end("simulation")
 }

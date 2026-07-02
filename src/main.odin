@@ -19,7 +19,7 @@ main :: proc() {
         defer data.fini(&simulation_data)
         ui2d_run(&simulation_data)
     } else {
-        dims := [3]i32{64, 64, 1}
+        dims := [3]i32{64, 64, 64}
         simulation_data: data.SimulationData
         data.init_staggered(&simulation_data, dims, viscosity = 0.01, diffusion_rate = 0.0001)
         defer data.fini(&simulation_data)

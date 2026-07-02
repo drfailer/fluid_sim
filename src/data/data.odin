@@ -1,5 +1,7 @@
 package data
 
+import "olib:stg"
+
 ftype :: distinct f32
 
 FieldInfo :: struct {
@@ -62,6 +64,8 @@ SimulationData :: struct {
     gmg_levels_vel_x: [dynamic]GMGLevel,
     gmg_levels_vel_y: [dynamic]GMGLevel,
     gmg_levels_vel_z: [dynamic]GMGLevel,
+
+    runner: ^stg.Runner,
 }
 
 init_colocated :: proc(simulation_data: ^SimulationData, dims: [3]i32, viscosity, diffusion_rate: ftype) {

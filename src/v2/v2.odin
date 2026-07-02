@@ -1,5 +1,8 @@
 package v2
 
+import "olib:stg"
+import prof "olib:stg/profiler"
+
 import "../data"
 
 idx :: data.idx
@@ -300,6 +303,76 @@ project :: proc(dims: [3]i32, levels: []data.GMGLevel, vel_x, vel_y, vel_z: []da
     set_bnd_vel_z(dims, vel_z)
 }
 
+ProjectData :: struct {
+    dims: [3]i32,
+    levels: []data.GMGLevel,
+    vel_x, vel_y, vel_z: []data.ftype,
+    pressure, divergence: []data.ftype,
+}
+project_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thread_count: int) {
+    prof.procedure()
+    ensure(thread_count == 3)
+    ptr := stg.data_ptr(data_, ProjectData)
+    dims := ptr.dims
+    inv_dx := cast(data.ftype)dims.x
+    inv_dy := cast(data.ftype)dims.y
+    inv_dz := cast(data.ftype)dims.z
+
+    // MAC divergence: direct face-to-face difference, no factor of 0.5
+    if thread_index == 0 {
+        for z in 1..=dims.z {
+            for y in 1..=dims.y {
+                for x in 1..=dims.x {
+                    xyz := idx(dims, x, y, z)
+                    ptr.divergence[xyz] = -((ptr.vel_x[idx_vx(dims, x + 1, y, z)] - ptr.vel_x[idx_vx(dims, x, y, z)]) * inv_dx +
+                                            (ptr.vel_y[idx_vy(dims, x, y + 1, z)] - ptr.vel_y[idx_vy(dims, x, y, z)]) * inv_dy +
+                                            (ptr.vel_z[idx_vz(dims, x, y, z + 1)] - ptr.vel_z[idx_vz(dims, x, y, z)]) * inv_dz)
+                    ptr.pressure[xyz] = 0
+                }
+            }
+        }
+        set_bnd_scalar(dims, ptr.divergence)
+        set_bnd_scalar(dims, ptr.pressure)
+    }
+
+    if thread_index == 0 {
+        solve(ptr.levels, ptr.pressure, ptr.divergence, alpha_scale = 1.0, center_weight = 0, max_iter = 20, set_bnd_fn = set_bnd_scalar)
+    }
+
+    stg.sync(ctx)
+
+    // MAC pressure gradient: face between cells x-1 and x sees p[x] - p[x-1]
+    if thread_index == 0 {
+        for z in 1..=dims.z {
+            for y in 1..=dims.y {
+                for x in 2..=dims.x {
+                    ptr.vel_x[idx_vx(dims, x, y, z)] -= (ptr.pressure[idx(dims, x, y, z)] - ptr.pressure[idx(dims, x - 1, y, z)]) * inv_dx
+                }
+            }
+        }
+        set_bnd_vel_x(dims, ptr.vel_x)
+    } else if thread_index == 1 {
+        for z in 1..=dims.z {
+            for y in 2..=dims.y {
+                for x in 1..=dims.x {
+                    ptr.vel_y[idx_vy(dims, x, y, z)] -= (ptr.pressure[idx(dims, x, y, z)] - ptr.pressure[idx(dims, x, y - 1, z)]) * inv_dy
+                }
+            }
+        }
+        set_bnd_vel_y(dims, ptr.vel_y)
+    } else if thread_index == 2 {
+        for z in 2..=dims.z {
+            for y in 1..=dims.y {
+                for x in 1..=dims.x {
+                    ptr.vel_z[idx_vz(dims, x, y, z)] -= (ptr.pressure[idx(dims, x, y, z)] - ptr.pressure[idx(dims, x, y, z - 1)]) * inv_dz
+                }
+            }
+        }
+        set_bnd_vel_z(dims, ptr.vel_z)
+    }
+    stg.job_done(data_)
+}
+
 // ---------------------------------------------------------------------------
 // Boundary conditions (MAC)
 // ---------------------------------------------------------------------------
@@ -461,6 +534,7 @@ density_timestep :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) 
 }
 
 velocity_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
+    prof.procedure()
     dims := simulation_data.dims
     levels := simulation_data.gmg_levels[:]
     vel_x := simulation_data.velocity_x[:]
@@ -471,36 +545,168 @@ velocity_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
     vel_z_prev := simulation_data.velocity_z_prev[:]
     visc := simulation_data.viscosity
 
-    add_source(vel_x, vel_x_prev, dt)
-    add_source(vel_y, vel_y_prev, dt)
-    add_source(vel_z, vel_z_prev, dt)
+    if prof.region("add_source_velocity") {
+        add_source(vel_x, vel_x_prev, dt)
+        add_source(vel_y, vel_y_prev, dt)
+        add_source(vel_z, vel_z_prev, dt)
+    }
 
-    data.swap(&vel_x, &vel_x_prev)
-    diffuse(simulation_data.gmg_levels_vel_x[:], vel_x, vel_x_prev, visc, dt, set_bnd_vel_x)
-    data.swap(&vel_y, &vel_y_prev)
-    diffuse(simulation_data.gmg_levels_vel_y[:], vel_y, vel_y_prev, visc, dt, set_bnd_vel_y)
-    data.swap(&vel_z, &vel_z_prev)
-    diffuse(simulation_data.gmg_levels_vel_z[:], vel_z, vel_z_prev, visc, dt, set_bnd_vel_z)
+    if prof.region("diffuse_velocity") {
+        data.swap(&vel_x, &vel_x_prev)
+        diffuse(simulation_data.gmg_levels_vel_x[:], vel_x, vel_x_prev, visc, dt, set_bnd_vel_x)
+        data.swap(&vel_y, &vel_y_prev)
+        diffuse(simulation_data.gmg_levels_vel_y[:], vel_y, vel_y_prev, visc, dt, set_bnd_vel_y)
+        data.swap(&vel_z, &vel_z_prev)
+        diffuse(simulation_data.gmg_levels_vel_z[:], vel_z, vel_z_prev, visc, dt, set_bnd_vel_z)
+    }
 
-    project(dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
+    if prof.region("project_velocity") {
+        project(dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
+    }
 
-    data.swap(&vel_x, &vel_x_prev)
-    data.swap(&vel_y, &vel_y_prev)
-    data.swap(&vel_z, &vel_z_prev)
-    advect_vel_x(dims, vel_x, vel_x_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
-    advect_vel_y(dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
-    advect_vel_z(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
+    if prof.region("advect_velocity") {
+        data.swap(&vel_x, &vel_x_prev)
+        data.swap(&vel_y, &vel_y_prev)
+        data.swap(&vel_z, &vel_z_prev)
+        advect_vel_x(dims, vel_x, vel_x_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
+        advect_vel_y(dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
+        advect_vel_z(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
+    }
 
     project(dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
 }
 
+velocity_step_split_tasks :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
+    prof.procedure()
+    runner := simulation_data.runner
+    dims := simulation_data.dims
+    levels := simulation_data.gmg_levels[:]
+    vel_x := simulation_data.velocity_x[:]
+    vel_x_prev := simulation_data.velocity_x_prev[:]
+    vel_y := simulation_data.velocity_y[:]
+    vel_y_prev := simulation_data.velocity_y_prev[:]
+    vel_z := simulation_data.velocity_z[:]
+    vel_z_prev := simulation_data.velocity_z_prev[:]
+    visc := simulation_data.viscosity
+
+    // add sources and diffuse
+    if prof.region("add_sources_and_diffuse_velocity") {
+        add_source_and_diffuse_job := stg.job(3)
+        data_x := AddSourceAndDiffiseData{simulation_data.gmg_levels_vel_x[:], vel_x, vel_x_prev, visc, dt, set_bnd_vel_x}
+        stg.add_job(runner, add_source_and_diffuse_task, stg.make_data(&data_x, &add_source_and_diffuse_job))
+        data_y := AddSourceAndDiffiseData{simulation_data.gmg_levels_vel_y[:], vel_y, vel_y_prev, visc, dt, set_bnd_vel_y}
+        stg.add_job(runner, add_source_and_diffuse_task, stg.make_data(&data_y, &add_source_and_diffuse_job))
+        data_z := AddSourceAndDiffiseData{simulation_data.gmg_levels_vel_z[:], vel_z, vel_z_prev, visc, dt, set_bnd_vel_z}
+        stg.add_job(runner, add_source_and_diffuse_task, stg.make_data(&data_z, &add_source_and_diffuse_job))
+        stg.job_wait(&add_source_and_diffuse_job)
+    }
+    data.swap(&vel_x, &vel_x_prev)
+    data.swap(&vel_y, &vel_y_prev)
+    data.swap(&vel_z, &vel_z_prev)
+
+    if prof.region("project_velocity") {
+        project_job := stg.job(3)
+        data := ProjectData{dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:]}
+        stg.add_job(runner, project_task, stg.make_data(&data, &project_job))
+        stg.job_wait(&project_job)
+    }
+    data.swap(&vel_x, &vel_x_prev)
+    data.swap(&vel_y, &vel_y_prev)
+    data.swap(&vel_z, &vel_z_prev)
+
+    if prof.region("advect_velocity") {
+        advect_job := stg.job(3)
+        data_x := AdvectVelocityData{dims, vel_x, vel_x_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, advect_vel_x}
+        stg.add_job(runner, addvect_velocity_task, stg.make_data(&data_x, &advect_job))
+        data_y := AdvectVelocityData{dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, advect_vel_y}
+        stg.add_job(runner, addvect_velocity_task, stg.make_data(&data_y, &advect_job))
+        data_z := AdvectVelocityData{dims, vel_z, vel_z_prev, vel_z_prev, vel_y_prev, vel_z_prev, dt, advect_vel_z}
+        stg.add_job(runner, addvect_velocity_task, stg.make_data(&data_z, &advect_job))
+        stg.job_wait(&advect_job)
+    }
+
+    if prof.region("project_velocity") {
+        project_job := stg.job(3)
+        data := ProjectData{dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:]}
+        stg.add_job(runner, project_task, stg.make_data(&data, &project_job))
+        stg.job_wait(&project_job)
+    }
+}
+
 simulation_step :: proc(simulation_data: ^data.SimulationData, bc: ^BoundaryConditions, dt: data.ftype) {
     active_bc = bc
-    velocity_step(simulation_data, dt)
+    // velocity_step(simulation_data, dt)
+    velocity_step_split_tasks(simulation_data, dt)
     density_timestep(simulation_data, dt)
     active_bc = nil
     data.zero_array(simulation_data.velocity_x_prev[:])
     data.zero_array(simulation_data.velocity_y_prev[:])
     data.zero_array(simulation_data.velocity_z_prev[:])
     data.zero_array(simulation_data.density_prev[:])
+}
+
+// tasks ///////////////////////////////////////////////////////////////////////
+
+init_tasks :: proc(simulation_data: ^data.SimulationData) {
+    runner := simulation_data.runner
+    stg.add_task(runner, add_source_task, 3)
+    stg.add_task(runner, diffuse_task, 3)
+    stg.add_task(runner, add_source_and_diffuse_task, 3)
+    stg.add_task(runner, addvect_velocity_task, 3)
+    stg.add_task(runner, project_task, 3)
+}
+
+AddSourceData :: struct {
+    component, component_prev: []data.ftype,
+    dt: data.ftype,
+}
+add_source_task :: proc(ctx: stg.TaskContext, data: stg.Data) {
+    prof.procedure()
+    ptr := stg.data_ptr(data, AddSourceData)
+    add_source(ptr.component, ptr.component_prev, ptr.dt)
+    stg.job_done(data)
+}
+
+DiffuseTaskData :: struct {
+    gmg_levels: []data.GMGLevel,
+    component, component_prev: []data.ftype,
+    alpha: data.ftype,
+    dt: data.ftype,
+    set_bnd: SetBndProc,
+}
+diffuse_task :: proc(ctx: stg.TaskContext, data: stg.Data) {
+    prof.procedure()
+    ptr := stg.data_ptr(data, DiffuseTaskData)
+    diffuse(ptr.gmg_levels, ptr.component, ptr.component_prev, ptr.alpha, ptr.dt, ptr.set_bnd)
+    stg.job_done(data)
+}
+
+AddSourceAndDiffiseData :: struct {
+    gmg_levels: []data.GMGLevel,
+    component, component_prev: []data.ftype,
+    alpha: data.ftype,
+    dt: data.ftype,
+    set_bnd: SetBndProc,
+}
+add_source_and_diffuse_task :: proc(ctx: stg.TaskContext, data: stg.Data) {
+    prof.procedure()
+    ptr := stg.data_ptr(data, AddSourceAndDiffiseData)
+    add_source(ptr.component, ptr.component_prev, ptr.dt)
+    // swap buffers in arguments positions
+    diffuse(ptr.gmg_levels, ptr.component_prev, ptr.component, ptr.alpha, ptr.dt, ptr.set_bnd)
+    stg.job_done(data)
+}
+
+AdvectVelocityData :: struct {
+    dims: [3]i32,
+    vel, vel_prev: []data.ftype,
+    vel_x_prev, vel_y_prev, vel_z_prev: []data.ftype,
+    dt: data.ftype,
+    advect: proc(dims: [3]i32, vel, vel_prev: []data.ftype, vel_x_prev, vel_y_prev, vel_z_prev: []data.ftype, dt: data.ftype),
+}
+addvect_velocity_task :: proc(ctx: stg.TaskContext, data: stg.Data) {
+    prof.procedure()
+    ptr := stg.data_ptr(data, AdvectVelocityData)
+    ptr.advect(ptr.dims, ptr.vel, ptr.vel_prev, ptr.vel_x_prev, ptr.vel_y_prev, ptr.vel_z_prev, ptr.dt)
+    stg.job_done(data)
 }
