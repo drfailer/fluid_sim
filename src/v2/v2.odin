@@ -370,7 +370,7 @@ project_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thread
         }
         set_bnd_vel_z(dims, ptr.vel_z)
     }
-    stg.job_done(data_)
+    if data_.job != nil do stg.job_done(data_)
 }
 
 // ---------------------------------------------------------------------------
@@ -573,7 +573,9 @@ velocity_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
         advect_vel_z(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
     }
 
-    project(dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
+    if prof.region("project_velocity") {
+        project(dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:])
+    }
 }
 
 velocity_step_split_tasks :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
@@ -633,10 +635,86 @@ velocity_step_split_tasks :: proc(simulation_data: ^data.SimulationData, dt: dat
     }
 }
 
+VelocityStepData :: struct {
+    simulation_data: ^data.SimulationData,
+    dt: data.ftype
+}
+velocity_step_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thread_count: int) {
+    ensure(thread_count == 3)
+    prof.procedure()
+    ptr := stg.data_ptr(data_, VelocityStepData)
+    simulation_data := ptr.simulation_data
+    dt := ptr.dt
+
+    dims := simulation_data.dims
+    levels := simulation_data.gmg_levels[:]
+    vel_x := simulation_data.velocity_x[:]
+    vel_x_prev := simulation_data.velocity_x_prev[:]
+    vel_y := simulation_data.velocity_y[:]
+    vel_y_prev := simulation_data.velocity_y_prev[:]
+    vel_z := simulation_data.velocity_z[:]
+    vel_z_prev := simulation_data.velocity_z_prev[:]
+    visc := simulation_data.viscosity
+
+    if prof.region("add_source_velocity") {
+        if thread_index == 0 do add_source(vel_x, vel_x_prev, dt)
+        if thread_index == 1 do add_source(vel_y, vel_y_prev, dt)
+        if thread_index == 2 do add_source(vel_z, vel_z_prev, dt)
+    }
+
+    stg.sync(ctx)
+
+    if prof.region("diffuse_velocity") {
+        data.swap(&vel_x, &vel_x_prev)
+        if thread_index == 0 do diffuse(simulation_data.gmg_levels_vel_x[:], vel_x, vel_x_prev, visc, dt, set_bnd_vel_x)
+        data.swap(&vel_y, &vel_y_prev)
+        if thread_index == 1 do diffuse(simulation_data.gmg_levels_vel_y[:], vel_y, vel_y_prev, visc, dt, set_bnd_vel_y)
+        data.swap(&vel_z, &vel_z_prev)
+        if thread_index == 2 do diffuse(simulation_data.gmg_levels_vel_z[:], vel_z, vel_z_prev, visc, dt, set_bnd_vel_z)
+    }
+
+    stg.sync(ctx)
+
+    if prof.region("project_velocity") {
+        data := ProjectData{dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:]}
+        project_task(ctx, stg.make_data(&data), thread_index, thread_count)
+    }
+
+    stg.sync(ctx)
+
+    if prof.region("advect_velocity") {
+        data.swap(&vel_x, &vel_x_prev)
+        data.swap(&vel_y, &vel_y_prev)
+        data.swap(&vel_z, &vel_z_prev)
+        if thread_index == 0 do advect_vel_x(dims, vel_x, vel_x_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
+        if thread_index == 1 do advect_vel_y(dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
+        if thread_index == 2 do advect_vel_z(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt)
+    }
+
+    stg.sync(ctx)
+
+    if prof.region("project_velocity") {
+        data := ProjectData{dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:]}
+        project_task(ctx, stg.make_data(&data), thread_index, thread_count)
+    }
+
+    stg.job_done(data_)
+}
+
+velocity_step_shared :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
+    velocity_step_job := stg.job(3)
+    data := VelocityStepData{simulation_data, dt}
+    stg.add_job(simulation_data.runner, velocity_step_task, stg.make_data(&data, &velocity_step_job))
+    stg.job_wait(&velocity_step_job)
+}
+
 simulation_step :: proc(simulation_data: ^data.SimulationData, bc: ^BoundaryConditions, dt: data.ftype) {
     active_bc = bc
+
     // velocity_step(simulation_data, dt)
-    velocity_step_split_tasks(simulation_data, dt)
+    // velocity_step_split_tasks(simulation_data, dt)
+    velocity_step_shared(simulation_data, dt)
+
     density_timestep(simulation_data, dt)
     active_bc = nil
     data.zero_array(simulation_data.velocity_x_prev[:])
@@ -654,6 +732,7 @@ init_tasks :: proc(simulation_data: ^data.SimulationData) {
     stg.add_task(runner, add_source_and_diffuse_task, 3)
     stg.add_task(runner, addvect_velocity_task, 3)
     stg.add_task(runner, project_task, 3)
+    stg.add_task(runner, velocity_step_task, 3)
 }
 
 AddSourceData :: struct {
