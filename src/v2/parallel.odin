@@ -11,8 +11,8 @@ import "../data"
 // Configuration
 // ---------------------------------------------------------------------------
 
-TILE_SIZE :: [3]i32{32, 32, 1}
-THREAD_COUNT :: 4
+TILE_SIZE :: [3]i32{64, 64, 2}
+THREAD_COUNT :: 32
 
 // ---------------------------------------------------------------------------
 // Tile helpers
@@ -84,6 +84,7 @@ zero_tiled :: proc(arr: []data.ftype, dims: [3]i32, idx_fn: IdxProc, r: TileRang
 }
 
 advect_scalar_tiled :: proc(dims: [3]i32, component, component_prev, src_vel_x, src_vel_y, src_vel_z: []data.ftype, dt: data.ftype, r: TileRange) {
+    prof.procedure()
     dt_x := dt * data.ftype(dims.x)
     dt_y := dt * data.ftype(dims.y)
     dt_z := dt * data.ftype(dims.z)
@@ -321,12 +322,16 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         // Velocity step
         // ===================================================================
 
+        prof.region_begin("velocity_step")
+
         if thread_index == 0 do active_bc = ptr.bc
 
         // add_source velocity (tiled)
+        prof.region_begin("add_source")
         add_source_tiled(vel_x, vel_x_prev, dt, dims, idx_vx, vx_range)
         add_source_tiled(vel_y, vel_y_prev, dt, dims, idx_vy, vy_range)
         add_source_tiled(vel_z, vel_z_prev, dt, dims, idx_vz, vz_range)
+        prof.region_end("add_source")
         stg.sync(ctx)
 
         // diffuse velocity (sequential, one component per thread 0/1/2)
@@ -345,9 +350,11 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         data.swap(&vel_x, &vel_x_prev)
         data.swap(&vel_y, &vel_y_prev)
         data.swap(&vel_z, &vel_z_prev)
+        prof.region_begin("advection")
         advect_vel_x_tiled(dims, vel_x, vel_x_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vx_range)
         advect_vel_y_tiled(dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vy_range)
         advect_vel_z_tiled(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vz_range)
+        prof.region_end("advection")
         stg.sync(ctx)
         if thread_index == 0 {
             set_bnd_vel_x(dims, vel_x)
@@ -359,12 +366,18 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         // project (second)
         project_tiled(ctx, dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:], thread_index, scalar_range)
 
+        prof.region_end("velocity_step")
+
         // ===================================================================
         // Density step
         // ===================================================================
 
+        prof.region_begin("density_step")
+
         // add_source density (tiled)
+        prof.region_begin("add_source")
         add_source_tiled(density, density_prev, dt, dims, idx, scalar_range)
+        prof.region_end("add_source")
         stg.sync(ctx)
 
         // diffuse density (sequential, thread 0)
@@ -378,6 +391,8 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         stg.sync(ctx)
         if thread_index == 0 do set_bnd_scalar(dims, density)
         stg.sync(ctx)
+
+        prof.region_end("density_step")
 
         // ===================================================================
         // End of step
@@ -393,6 +408,7 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         stg.sync(ctx)
 
         if thread_index == 0 {
+            prof.region("write_output")
             write_vtk_step(simulation_data, "output", step)
             fmt.printf("step %d/%d done\n", step + 1, ptr.num_steps)
         }
@@ -409,6 +425,7 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
 }
 
 project_tiled :: proc(ctx: stg.TaskContext, dims: [3]i32, levels: []data.GMGLevel, vel_x, vel_y, vel_z, pressure, divergence: []data.ftype, thread_index: int, scalar_range: TileRange) {
+    prof.procedure()
     // divergence + zero pressure (tiled)
     project_divergence_tiled(dims, vel_x, vel_y, vel_z, pressure, divergence, scalar_range)
     stg.sync(ctx)

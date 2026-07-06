@@ -70,6 +70,7 @@ trilinear_interpolate_staggered :: proc(dims: [3]i32, values: []data.ftype, idx_
 // ---------------------------------------------------------------------------
 
 diffuse :: proc(levels: []data.GMGLevel, component, component_prev: []data.ftype, diff: data.ftype, dt: data.ftype, set_bnd_fn: SetBndProc) {
+    prof.procedure()
     solve(levels, component, component_prev, alpha_scale = diff * dt, center_weight = 1.0, max_iter = 20, set_bnd_fn = set_bnd_fn)
 }
 

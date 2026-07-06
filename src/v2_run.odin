@@ -6,7 +6,7 @@ import prof "olib:stg/profiler"
 import "data"
 import "v2"
 
-V2_NUM_STEPS :: 100
+V2_NUM_STEPS :: 10
 V2_DT :: data.ftype(0.1)
 V2_OUTPUT_DIR :: "output"
 V2_LID_VELOCITY :: data.ftype(2.0)
