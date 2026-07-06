@@ -6,11 +6,12 @@ import prof "olib:stg/profiler"
 import "data"
 import "v2"
 
-V2_NUM_STEPS :: 2
+V2_NUM_STEPS :: 100
 V2_DT :: data.ftype(0.1)
 V2_OUTPUT_DIR :: "output"
-V2_LID_VELOCITY :: data.ftype(1.0)
+V2_LID_VELOCITY :: data.ftype(2.0)
 V2_INITIAL_DENSITY :: data.ftype(1.0)
+V2_SEQUENTIAL :: false
 
 v2_init :: proc(simulation_data: ^data.SimulationData) {
     dims := simulation_data.dims
@@ -63,6 +64,10 @@ v2_run :: proc(simulation_data: ^data.SimulationData) {
     lr.runner_start(&runner)
     prof.region_end("init")
     prof.region_begin("simulation")
-    v2.simulation_run(simulation_data, &bc, V2_NUM_STEPS, V2_DT)
+    when V2_SEQUENTIAL {
+        v2.simulation_run_sequential(simulation_data, &bc, V2_NUM_STEPS, V2_DT)
+    } else {
+        v2.simulation_run_parallel(simulation_data, &bc, V2_NUM_STEPS, V2_DT)
+    }
     prof.region_end("simulation")
 }

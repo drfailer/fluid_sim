@@ -11,8 +11,8 @@ import "../data"
 // Configuration
 // ---------------------------------------------------------------------------
 
-TILE_SIZE :: [3]i32{8, 8, 1}
-THREAD_COUNT :: 32
+TILE_SIZE :: [3]i32{32, 32, 1}
+THREAD_COUNT :: 4
 
 // ---------------------------------------------------------------------------
 // Tile helpers
@@ -441,7 +441,7 @@ project_tiled :: proc(ctx: stg.TaskContext, dims: [3]i32, levels: []data.GMGLeve
 // Launcher
 // ---------------------------------------------------------------------------
 
-simulation_run :: proc(simulation_data: ^data.SimulationData, bc: ^BoundaryConditions, num_steps: int, dt: data.ftype) {
+simulation_run_parallel :: proc(simulation_data: ^data.SimulationData, bc: ^BoundaryConditions, num_steps: int, dt: data.ftype) {
     runner := simulation_data.runner
     stg.add_task(runner, simulation_task, THREAD_COUNT)
     job := stg.job()

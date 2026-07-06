@@ -1,6 +1,7 @@
 package v2
 
 import prof "olib:stg/profiler"
+import "core:fmt"
 
 import "../data"
 
@@ -450,7 +451,7 @@ active_bc: ^BoundaryConditions
 // Timestep
 // ---------------------------------------------------------------------------
 
-density_timestep :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
+density_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
     dims := simulation_data.dims
     density := simulation_data.density[:]
     density_prev := simulation_data.density_prev[:]
@@ -507,3 +508,25 @@ velocity_step :: proc(simulation_data: ^data.SimulationData, dt: data.ftype) {
     }
 }
 
+simulation_step :: proc(simulation_data: ^data.SimulationData, bc: ^BoundaryConditions, dt: data.ftype) {
+    active_bc = bc
+    velocity_step(simulation_data, dt)
+    density_step(simulation_data, dt)
+    active_bc = nil
+    data.zero_array(simulation_data.velocity_x_prev[:])
+    data.zero_array(simulation_data.velocity_y_prev[:])
+    data.zero_array(simulation_data.velocity_z_prev[:])
+    data.zero_array(simulation_data.density_prev[:])
+}
+
+// ---------------------------------------------------------------------------
+// Launcher
+// ---------------------------------------------------------------------------
+
+simulation_run_sequential :: proc(simulation_data: ^data.SimulationData, bc: ^BoundaryConditions, num_steps: int, dt: data.ftype) {
+    for step in 0..<num_steps {
+        simulation_step(simulation_data, bc, dt)
+        write_vtk_step(simulation_data, "output", step)
+        fmt.printf("step %d/%d done\n", step + 1, num_steps)
+    }
+}
