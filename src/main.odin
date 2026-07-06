@@ -18,6 +18,8 @@ main :: proc() {
         data.init_colocated(&simulation_data, dims, viscosity = 0, diffusion_rate = 0.0001)
         defer data.fini(&simulation_data)
         ui2d_run(&simulation_data)
+    } else if len(os.args) >= 2 && os.args[1] == "v3" {
+        v3_run()
     } else {
         dims := [3]i32{64, 64, 64}
         simulation_data: data.SimulationData
