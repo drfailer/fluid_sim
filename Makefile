@@ -9,3 +9,9 @@ release:
 
 run: prog
 	./prog
+
+view_vel:
+	python3 script/visualize.py output --field velocity --animate
+
+view_dens:
+	python3 script/visualize.py output --field density --animate
