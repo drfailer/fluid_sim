@@ -2,6 +2,8 @@ package v2
 
 import "../data"
 
+import prof "olib:stg/profiler"
+
 // ---------------------------------------------------------------------------
 // Solver selection
 // ---------------------------------------------------------------------------
@@ -25,6 +27,7 @@ solve :: proc(levels: []data.GMGLevel, component, component_prev: []data.ftype, 
 // ---------------------------------------------------------------------------
 
 gauss_seidel_solve :: proc(info: data.FieldInfo, dx: [3]data.ftype, component, component_prev: []data.ftype, alpha_scale, center_weight: data.ftype, max_iter: int, set_bnd_fn: SetBndProc) {
+    prof.procedure()
     alpha_x := alpha_scale / data.ftype(dx.x * dx.x)
     alpha_y := alpha_scale / data.ftype(dx.y * dx.y)
     alpha_z := alpha_scale / data.ftype(dx.z * dx.z)
@@ -52,6 +55,7 @@ gauss_seidel_solve :: proc(info: data.FieldInfo, dx: [3]data.ftype, component, c
 // ---------------------------------------------------------------------------
 
 compute_residual :: proc(info: data.FieldInfo, dx: [3]data.ftype, r, u, f: []data.ftype, alpha_scale, center_weight: data.ftype, set_bnd_fn: SetBndProc) {
+    prof.procedure()
     alpha_x := alpha_scale / data.ftype(dx.x * dx.x)
     alpha_y := alpha_scale / data.ftype(dx.y * dx.y)
     alpha_z := alpha_scale / data.ftype(dx.z * dx.z)
@@ -73,6 +77,7 @@ compute_residual :: proc(info: data.FieldInfo, dx: [3]data.ftype, r, u, f: []dat
 }
 
 restrict_field :: proc(fine_info, coarse_info: data.FieldInfo, coarse, fine: []data.ftype, set_bnd_fn: SetBndProc) {
+    prof.procedure()
     fs := fine_info.strides
     cs := coarse_info.strides
     is_2d := fine_info.cell_dims.z == 1
@@ -99,6 +104,7 @@ restrict_field :: proc(fine_info, coarse_info: data.FieldInfo, coarse, fine: []d
 }
 
 prolongate_and_correct :: proc(fine_info, coarse_info: data.FieldInfo, fine, coarse: []data.ftype, set_bnd_fn: SetBndProc) {
+    prof.procedure()
     fs := fine_info.strides
     cs := coarse_info.strides
     is_2d := fine_info.cell_dims.z == 1
@@ -160,6 +166,7 @@ GMG_BOTTOM_ITER :: 50
 GMG_NUM_VCYCLES :: 4
 
 gmg_solve :: proc(levels: []data.GMGLevel, component, component_prev: []data.ftype, alpha_scale, center_weight: data.ftype, set_bnd_fn: SetBndProc) {
+    prof.procedure()
     num_levels := len(levels)
 
     for _ in 0..<GMG_NUM_VCYCLES {

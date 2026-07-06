@@ -11,8 +11,8 @@ import "../data"
 // Configuration
 // ---------------------------------------------------------------------------
 
-TILE_SIZE :: [3]i32{64, 64, 2}
-THREAD_COUNT :: 32
+TILE_SIZE :: [3]i32{32, 32, 1}
+THREAD_COUNT :: 40
 
 // ---------------------------------------------------------------------------
 // Tile helpers
@@ -35,11 +35,10 @@ tile_range :: proc(lo, hi, tile_index, tile_count: i32) -> (start, end: i32) {
     return
 }
 
-tile_coords :: proc(thread_index: int, tc: [3]i32) -> (tx, ty, tz: i32) {
-    i := i32(thread_index)
-    tx = i % tc.x
-    ty = (i / tc.x) % tc.y
-    tz = i / (tc.x * tc.y)
+tile_coords :: proc(tile_index: i32, tc: [3]i32) -> (tx, ty, tz: i32) {
+    tx = tile_index % tc.x
+    ty = (tile_index / tc.x) % tc.y
+    tz = tile_index / (tc.x * tc.y)
     return
 }
 
@@ -49,8 +48,8 @@ TileRange :: struct {
     z_start, z_end: i32,
 }
 
-make_tile_range :: proc(tc: [3]i32, thread_index: int, x_hi: i32, y_hi: i32, z_hi: i32) -> TileRange {
-    tx, ty, tz := tile_coords(thread_index, tc)
+make_tile_range :: proc(tc: [3]i32, tile_index: i32, x_hi: i32, y_hi: i32, z_hi: i32) -> TileRange {
+    tx, ty, tz := tile_coords(tile_index, tc)
     r: TileRange
     r.x_start, r.x_end = tile_range(1, x_hi, tx, tc.x)
     r.y_start, r.y_end = tile_range(1, y_hi, ty, tc.y)
@@ -311,10 +310,8 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
     visc := simulation_data.viscosity
 
     tc := tile_counts(dims, ptr.tile_size)
-    scalar_range := make_tile_range(tc, thread_index, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z)
-    vx_range := make_tile_range(tc, thread_index, x_hi = dims.x + 1, y_hi = dims.y, z_hi = dims.z)
-    vy_range := make_tile_range(tc, thread_index, x_hi = dims.x, y_hi = dims.y + 1, z_hi = dims.z)
-    vz_range := make_tile_range(tc, thread_index, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z + 1)
+    total_tiles := tc.x * tc.y * tc.z
+    first_tile, last_tile := tile_range(0, total_tiles - 1, i32(thread_index), i32(thread_count))
 
     for step in 0..<ptr.num_steps {
 
@@ -328,9 +325,14 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
 
         // add_source velocity (tiled)
         prof.region_begin("add_source")
-        add_source_tiled(vel_x, vel_x_prev, dt, dims, idx_vx, vx_range)
-        add_source_tiled(vel_y, vel_y_prev, dt, dims, idx_vy, vy_range)
-        add_source_tiled(vel_z, vel_z_prev, dt, dims, idx_vz, vz_range)
+        for ti in first_tile..=last_tile {
+            vx_range := make_tile_range(tc, ti, x_hi = dims.x + 1, y_hi = dims.y, z_hi = dims.z)
+            vy_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y + 1, z_hi = dims.z)
+            vz_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z + 1)
+            add_source_tiled(vel_x, vel_x_prev, dt, dims, idx_vx, vx_range)
+            add_source_tiled(vel_y, vel_y_prev, dt, dims, idx_vy, vy_range)
+            add_source_tiled(vel_z, vel_z_prev, dt, dims, idx_vz, vz_range)
+        }
         prof.region_end("add_source")
         stg.sync(ctx)
 
@@ -344,16 +346,21 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         stg.sync(ctx)
 
         // project (first)
-        project_tiled(ctx, dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:], thread_index, scalar_range)
+        project_tiled(ctx, dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:], thread_index, first_tile, last_tile, tc)
 
         // advect velocity (tiled)
         data.swap(&vel_x, &vel_x_prev)
         data.swap(&vel_y, &vel_y_prev)
         data.swap(&vel_z, &vel_z_prev)
         prof.region_begin("advection")
-        advect_vel_x_tiled(dims, vel_x, vel_x_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vx_range)
-        advect_vel_y_tiled(dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vy_range)
-        advect_vel_z_tiled(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vz_range)
+        for ti in first_tile..=last_tile {
+            vx_range := make_tile_range(tc, ti, x_hi = dims.x + 1, y_hi = dims.y, z_hi = dims.z)
+            vy_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y + 1, z_hi = dims.z)
+            vz_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z + 1)
+            advect_vel_x_tiled(dims, vel_x, vel_x_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vx_range)
+            advect_vel_y_tiled(dims, vel_y, vel_y_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vy_range)
+            advect_vel_z_tiled(dims, vel_z, vel_z_prev, vel_x_prev, vel_y_prev, vel_z_prev, dt, vz_range)
+        }
         prof.region_end("advection")
         stg.sync(ctx)
         if thread_index == 0 {
@@ -364,7 +371,7 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         stg.sync(ctx)
 
         // project (second)
-        project_tiled(ctx, dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:], thread_index, scalar_range)
+        project_tiled(ctx, dims, levels, vel_x, vel_y, vel_z, simulation_data.pressure[:], simulation_data.divergence[:], thread_index, first_tile, last_tile, tc)
 
         prof.region_end("velocity_step")
 
@@ -376,7 +383,10 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
 
         // add_source density (tiled)
         prof.region_begin("add_source")
-        add_source_tiled(density, density_prev, dt, dims, idx, scalar_range)
+        for ti in first_tile..=last_tile {
+            scalar_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z)
+            add_source_tiled(density, density_prev, dt, dims, idx, scalar_range)
+        }
         prof.region_end("add_source")
         stg.sync(ctx)
 
@@ -387,7 +397,10 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
 
         // advect density (tiled)
         data.swap(&density, &density_prev)
-        advect_scalar_tiled(dims, density, density_prev, vel_x, vel_y, vel_z, dt, scalar_range)
+        for ti in first_tile..=last_tile {
+            scalar_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z)
+            advect_scalar_tiled(dims, density, density_prev, vel_x, vel_y, vel_z, dt, scalar_range)
+        }
         stg.sync(ctx)
         if thread_index == 0 do set_bnd_scalar(dims, density)
         stg.sync(ctx)
@@ -401,10 +414,16 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
         if thread_index == 0 do active_bc = nil
 
         // zero prev arrays (tiled)
-        zero_tiled(vel_x_prev, dims, idx_vx, vx_range)
-        zero_tiled(vel_y_prev, dims, idx_vy, vy_range)
-        zero_tiled(vel_z_prev, dims, idx_vz, vz_range)
-        zero_tiled(density_prev, dims, idx, scalar_range)
+        for ti in first_tile..=last_tile {
+            vx_range := make_tile_range(tc, ti, x_hi = dims.x + 1, y_hi = dims.y, z_hi = dims.z)
+            vy_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y + 1, z_hi = dims.z)
+            vz_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z + 1)
+            scalar_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z)
+            zero_tiled(vel_x_prev, dims, idx_vx, vx_range)
+            zero_tiled(vel_y_prev, dims, idx_vy, vy_range)
+            zero_tiled(vel_z_prev, dims, idx_vz, vz_range)
+            zero_tiled(density_prev, dims, idx, scalar_range)
+        }
         stg.sync(ctx)
 
         if thread_index == 0 {
@@ -424,10 +443,14 @@ simulation_task :: proc(ctx: stg.TaskContext, data_: stg.Data, thread_index, thr
     if thread_index == 0 do stg.job_done(data_)
 }
 
-project_tiled :: proc(ctx: stg.TaskContext, dims: [3]i32, levels: []data.GMGLevel, vel_x, vel_y, vel_z, pressure, divergence: []data.ftype, thread_index: int, scalar_range: TileRange) {
+project_tiled :: proc(ctx: stg.TaskContext, dims: [3]i32, levels: []data.GMGLevel, vel_x, vel_y, vel_z, pressure, divergence: []data.ftype, thread_index: int, first_tile, last_tile: i32, tc: [3]i32) {
     prof.procedure()
+
     // divergence + zero pressure (tiled)
-    project_divergence_tiled(dims, vel_x, vel_y, vel_z, pressure, divergence, scalar_range)
+    for ti in first_tile..=last_tile {
+        scalar_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z)
+        project_divergence_tiled(dims, vel_x, vel_y, vel_z, pressure, divergence, scalar_range)
+    }
     stg.sync(ctx)
 
     if thread_index == 0 {
@@ -443,7 +466,10 @@ project_tiled :: proc(ctx: stg.TaskContext, dims: [3]i32, levels: []data.GMGLeve
     stg.sync(ctx)
 
     // gradient subtraction (tiled)
-    project_gradient_tiled(dims, vel_x, vel_y, vel_z, pressure, scalar_range)
+    for ti in first_tile..=last_tile {
+        scalar_range := make_tile_range(tc, ti, x_hi = dims.x, y_hi = dims.y, z_hi = dims.z)
+        project_gradient_tiled(dims, vel_x, vel_y, vel_z, pressure, scalar_range)
+    }
     stg.sync(ctx)
 
     if thread_index == 0 {
