@@ -77,8 +77,8 @@ add_source :: proc(dst: []data.ftype, src: []data.ftype, dt: data.ftype) {
 // Diffusion
 // ---------------------------------------------------------------------------
 
-diffuse :: proc(grid: ^MeshGrid, accessor, prev_accessor: FieldAccessor, normal_axis: i32, diff, dt: data.ftype, set_bnd_fn: SetBndMeshProc) {
-    gauss_seidel_solve(grid, accessor, prev_accessor, normal_axis, alpha_scale = diff * dt, center_weight = 1.0, max_iter = GS_MAX_ITER, set_bnd_fn = set_bnd_fn)
+diffuse :: proc(grid: ^MeshGrid, accessor, prev_accessor: FieldAccessor, gmg_accessor: GMGLevelsAccessor, normal_axis: i32, diff, dt: data.ftype, set_bnd_fn: SetBndMeshProc, set_bnd_local_fn: SetBndLocalProc) {
+    solve(grid, accessor, prev_accessor, gmg_accessor, normal_axis, alpha_scale = diff * dt, center_weight = 1.0, set_bnd_fn = set_bnd_fn, set_bnd_local_fn = set_bnd_local_fn)
 }
 
 // ---------------------------------------------------------------------------
@@ -291,7 +291,7 @@ project :: proc(grid: ^MeshGrid) {
     exchange_ghosts(grid, access_pressure)
     apply_bcs(grid, access_pressure, set_bnd_scalar)
 
-    // Phase 3: pressure solve
+    // Phase 3: pressure solve (always GS — per-mesh GMG diverges for pure Poisson due to nullspace)
     gauss_seidel_solve(grid, access_pressure, access_divergence, -1, alpha_scale = 1.0, center_weight = 0, max_iter = GS_MAX_ITER, set_bnd_fn = set_bnd_scalar)
 
     // Phase 4: gradient subtraction
@@ -348,22 +348,21 @@ velocity_step :: proc(grid: ^MeshGrid, dt: data.ftype) {
         add_source(m.velocity_y[:], m.velocity_y_prev[:], dt)
         add_source(m.velocity_z[:], m.velocity_z_prev[:], dt)
     }
-
     // diffuse
     for &m in grid.meshes {
         data.swap(&m.velocity_x, &m.velocity_x_prev)
     }
-    diffuse(grid, access_velocity_x, access_velocity_x_prev, 0, visc, dt, set_bnd_vel_x)
+    diffuse(grid, access_velocity_x, access_velocity_x_prev, access_gmg_vel_x, 0, visc, dt, set_bnd_vel_x, set_bnd_vel_x_local)
 
     for &m in grid.meshes {
         data.swap(&m.velocity_y, &m.velocity_y_prev)
     }
-    diffuse(grid, access_velocity_y, access_velocity_y_prev, 1, visc, dt, set_bnd_vel_y)
+    diffuse(grid, access_velocity_y, access_velocity_y_prev, access_gmg_vel_y, 1, visc, dt, set_bnd_vel_y, set_bnd_vel_y_local)
 
     for &m in grid.meshes {
         data.swap(&m.velocity_z, &m.velocity_z_prev)
     }
-    diffuse(grid, access_velocity_z, access_velocity_z_prev, 2, visc, dt, set_bnd_vel_z)
+    diffuse(grid, access_velocity_z, access_velocity_z_prev, access_gmg_vel_z, 2, visc, dt, set_bnd_vel_z, set_bnd_vel_z_local)
 
     // project (first)
     project(grid)
@@ -406,7 +405,7 @@ density_step :: proc(grid: ^MeshGrid, dt: data.ftype) {
     for &m in grid.meshes {
         data.swap(&m.density, &m.density_prev)
     }
-    diffuse(grid, access_density, access_density_prev, -1, diff, dt, set_bnd_scalar)
+    diffuse(grid, access_density, access_density_prev, access_gmg_scalar, -1, diff, dt, set_bnd_scalar, set_bnd_scalar_local)
 
     // advect
     for &m in grid.meshes {

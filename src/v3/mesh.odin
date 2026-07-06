@@ -29,6 +29,11 @@ Mesh :: struct {
     pressure:        [dynamic]data.ftype,
     divergence:      [dynamic]data.ftype,
 
+    gmg_levels_scalar: [dynamic]data.GMGLevel,
+    gmg_levels_vel_x:  [dynamic]data.GMGLevel,
+    gmg_levels_vel_y:  [dynamic]data.GMGLevel,
+    gmg_levels_vel_z:  [dynamic]data.GMGLevel,
+
     neighbors: [Face]^Mesh,
 }
 
@@ -112,6 +117,18 @@ init_mesh_grid :: proc(grid: ^MeshGrid, global_dims, mesh_counts: [3]i32, viscos
                 m.pressure        = make([dynamic]data.ftype, ncells)
                 m.divergence      = make([dynamic]data.ftype, ncells)
 
+                m.gmg_levels_scalar = data.init_gmg_levels(local_dims, {0, 0, 0})
+                m.gmg_levels_vel_x  = data.init_gmg_levels(local_dims, {1, 0, 0})
+                m.gmg_levels_vel_y  = data.init_gmg_levels(local_dims, {0, 1, 0})
+                m.gmg_levels_vel_z  = data.init_gmg_levels(local_dims, {0, 0, 1})
+
+                // Fix dx: init_gmg_levels uses 1/local_dims, but physical cell size is 1/global_dims.
+                // Level 0 dx = mesh.dx, each coarser level doubles.
+                fix_gmg_dx(m.gmg_levels_scalar[:], dx)
+                fix_gmg_dx(m.gmg_levels_vel_x[:], dx)
+                fix_gmg_dx(m.gmg_levels_vel_y[:], dx)
+                fix_gmg_dx(m.gmg_levels_vel_z[:], dx)
+
                 // Wire neighbors
                 if mx > 0 {
                     m.neighbors[.X_NEG] = mesh_at(grid, mx - 1, my, mz)
@@ -136,6 +153,18 @@ init_mesh_grid :: proc(grid: ^MeshGrid, global_dims, mesh_counts: [3]i32, viscos
     }
 }
 
+fix_gmg_dx :: proc(levels: []data.GMGLevel, base_dx: [3]data.ftype) {
+    level_dx := base_dx
+    for l in 0..<len(levels) {
+        levels[l].dx = level_dx
+        level_dx.x *= 2
+        level_dx.y *= 2
+        if levels[0].info.cell_dims.z > 1 {
+            level_dx.z *= 2
+        }
+    }
+}
+
 fini_mesh_grid :: proc(grid: ^MeshGrid) {
     for &m in grid.meshes {
         delete(m.velocity_x)
@@ -148,6 +177,10 @@ fini_mesh_grid :: proc(grid: ^MeshGrid) {
         delete(m.density_prev)
         delete(m.pressure)
         delete(m.divergence)
+        data.fini_gmg_levels(&m.gmg_levels_scalar)
+        data.fini_gmg_levels(&m.gmg_levels_vel_x)
+        data.fini_gmg_levels(&m.gmg_levels_vel_y)
+        data.fini_gmg_levels(&m.gmg_levels_vel_z)
     }
     delete(grid.meshes)
 }
